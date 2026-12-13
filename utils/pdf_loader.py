@@ -82,7 +82,8 @@ def process_pdf(file_path: str, chunk_size: int = 1200, chunk_overlap: int = 200
     except ValueError:
         raise
     except Exception as e:
-        raise ValueError(f"Could not read PDF: {e}") from e
+        logger.warning(f"Could not open PDF: {e}")
+        raise ValueError("This file is damaged or isn't a real PDF.") from e
     if not pages:
         raise ValueError("No text could be extracted. The PDF may be scanned or image-based.")
     return chunk_pages(pages, chunk_size, chunk_overlap), total

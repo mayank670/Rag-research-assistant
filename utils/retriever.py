@@ -29,7 +29,7 @@ def format_sources_for_display(chunks: List[Dict[str, Any]]) -> List[Dict[str, A
             "source": c["source"],
             "page": c["page"],
             "relevance": c.get("relevance_score", 0),
-            "snippet": text[:240] + "…" if len(text) > 240 else text,
+            "snippet": text,
         })
     return sources
 

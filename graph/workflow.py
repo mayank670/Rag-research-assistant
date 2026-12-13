@@ -34,6 +34,7 @@ class RAGState(TypedDict, total=False):
     question: str
     history: List[Dict[str, str]]
     collection: Any
+    source_filter: Optional[str]
     search_query: str
     retrieved_chunks: List[Dict[str, Any]]
     context: str
@@ -52,7 +53,7 @@ def rewrite_node(state: RAGState) -> dict:
         return {"search_query": state["question"]}
     try:
         query = generate(build_search_query_prompt(state["question"], history), temperature=0.0, max_tokens=2048).strip()
-        logger.info(f"[Rewrite] {state['question'][:60]!r} → {query[:80]!r}")
+        logger.info(f"[Rewrite] {state['question'][:60]!r} -> {query[:80]!r}")
         return {"search_query": query or state["question"]}
     except Exception as e:  # fall back to the raw question
         logger.warning(f"[Rewrite] failed, using raw question: {e}")
@@ -61,7 +62,9 @@ def rewrite_node(state: RAGState) -> dict:
 
 def retrieval_node(state: RAGState) -> dict:
     try:
-        chunks = retrieve_relevant_chunks(state["search_query"], state["collection"], n_results=TOP_K)
+        chunks = retrieve_relevant_chunks(
+            state["search_query"], state["collection"], n_results=TOP_K, source_filter=state.get("source_filter")
+        )
         logger.info(f"[Retrieval] {len(chunks)} chunks")
         return {"retrieved_chunks": chunks}
     except Exception as e:
@@ -126,11 +129,14 @@ def build_rag_graph():
 RAG_GRAPH = build_rag_graph()
 
 
-def run_rag_pipeline(question: str, collection, history: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
+def run_rag_pipeline(
+    question: str, collection, history: List[Dict[str, str]] | None = None, source_filter: Optional[str] = None
+) -> Dict[str, Any]:
     final = RAG_GRAPH.invoke({
         "question": question,
         "history": history or [],
         "collection": collection,
+        "source_filter": source_filter,
         "error": None,
     })
     return {

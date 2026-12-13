@@ -31,13 +31,16 @@ def get_or_create_collection(client: chromadb.ClientAPI) -> chromadb.Collection:
 
 
 def store_chunks(chunks: List[Dict[str, Any]], collection: chromadb.Collection, source_name: str, total_pages: int) -> int:
-    """Embed (in batches) and store chunks. Returns number stored."""
+    """Embed (in batches) and store chunks, replacing any previous version. Returns number stored."""
     if not chunks:
         return 0
 
     texts = [c["text"] for c in chunks]
+    # Embed first (slow, network), then swap old → new quickly so the document
+    # never disappears while a re-upload is in progress.
     embeddings = embed_texts(texts, task_type="RETRIEVAL_DOCUMENT")
 
+    collection.delete(where={"source": source_name})
     collection.add(
         ids=[f"{source_name}::{c['chunk_index']}" for c in chunks],
         documents=texts,

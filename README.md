@@ -1,7 +1,7 @@
 # RAG Research Assistant
 
 An AI research assistant built with **Flask · Gemini · LangGraph · ChromaDB**.
-Upload PDFs and ask questions. The app retrieves the most relevant passages and answers with numbered source citations. Follow-up questions use the chat history.
+Upload PDFs and ask questions. The app retrieves the most relevant passages and answers with numbered source citations. Follow-up questions use the chat history. The frontend is plain HTML, CSS and JavaScript, with `marked` and `DOMPurify` bundled in `static/vendor`.
 
 ## Architecture
 
@@ -72,5 +72,5 @@ Get a free Gemini API key at https://aistudio.google.com/app/apikey
 | POST | `/api/upload` | Upload PDFs (`files` multipart field) |
 | GET | `/api/documents` | List indexed documents |
 | DELETE | `/api/documents/<name>` | Remove a document |
-| POST | `/api/ask` | `{question, history?}` → answer + sources |
-| POST | `/api/summarize` | Structured summary of all documents |
+| POST | `/api/ask` | `{question, history?, source?}` → answer + sources |
+| POST | `/api/summarize` | `{source?}` → structured summary of one or all documents |
