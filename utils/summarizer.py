@@ -1,74 +1,46 @@
 """
 Summarizer Utility
-Handles document-level summarization using Gemini.
+Builds a representative sample of chunks across all documents and summarizes it with Gemini.
 """
 
 import logging
 from typing import List, Dict, Any
-import google.generativeai as genai
 
+from utils.llm import generate
 from utils.retriever import build_summary_prompt
 
 logger = logging.getLogger(__name__)
 
-GEMINI_MODEL = "gemini-2.5-flash"
+
+def _sample_evenly(items: list, k: int) -> list:
+    if len(items) <= k:
+        return items
+    step = len(items) / k
+    return [items[int(i * step)] for i in range(k)]
 
 
-def generate_summary(
-    collection,
-    doc_names: List[str],
-    max_chunks: int = 20,
-) -> Dict[str, Any]:
-    """
-    Generate a comprehensive summary of uploaded documents.
-    Samples chunks from ChromaDB to build representative context.
-    """
+def generate_summary(collection, doc_names: List[str], max_chunks: int = 40) -> Dict[str, Any]:
+    """Summarize uploaded documents using chunks sampled evenly from every document."""
     if not doc_names:
         return {"error": "No documents available to summarize."}
 
     try:
-        total = collection.count()
-        if total == 0:
-            return {"error": "No content found. Please re-upload your documents."}
-
-        # collection.get() with include — limit not supported in all versions
-        # Use peek() which is always available, then get() without limit
-        try:
-            results = collection.get(
-                limit=max_chunks,
-                include=["documents", "metadatas"],
-            )
-        except TypeError:
-            # Older chromadb: .get() doesn't support limit keyword
-            results = collection.peek(limit=max_chunks)
-
-        if not results or not results.get("documents"):
-            return {"error": "Could not retrieve document content from the store."}
-
+        per_doc = max(4, max_chunks // len(doc_names))
         context_parts = []
-        for doc, meta in zip(results["documents"], results["metadatas"]):
-            context_parts.append(
-                f"[{meta.get('source', 'Unknown')}, p.{meta.get('page', '?')}]\n{doc}"
-            )
+        total_used = 0
+        for name in doc_names:
+            res = collection.get(where={"source": name}, include=["documents", "metadatas"])
+            rows = sorted(zip(res["documents"], res["metadatas"]), key=lambda r: r[1].get("chunk_index", 0))
+            for doc, meta in _sample_evenly(rows, per_doc):
+                context_parts.append(f"[{name}, p.{meta.get('page', '?')}]\n{doc}")
+                total_used += 1
 
-        context = "\n\n".join(context_parts)
-        prompt = build_summary_prompt(context, doc_names)
+        if not context_parts:
+            return {"error": "No content found in the document store."}
 
-        model = genai.GenerativeModel(GEMINI_MODEL)
-        response = model.generate_content(
-            prompt,
-            generation_config=genai.GenerationConfig(
-                temperature=0.3,
-                max_output_tokens=2048,
-            ),
-        )
-
-        return {
-            "summary": response.text,
-            "documents": doc_names,
-            "chunks_used": len(results["documents"]),
-        }
+        summary = generate(build_summary_prompt("\n\n".join(context_parts), doc_names), temperature=0.3)
+        return {"summary": summary, "documents": doc_names, "chunks_used": total_used}
 
     except Exception as e:
-        logger.error(f"Summary generation failed: {e}")
-        return {"error": f"Summary failed: {str(e)}"}
+        logger.exception("Summary generation failed")
+        return {"error": f"Summary generation failed: {e}"}

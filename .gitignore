@@ -1,7 +1,9 @@
 .env
-myenv/
-uploads/
-vectorstore/
+venv/
+.venv/
 __pycache__/
 *.pyc
+uploads/
+vectorstore/
+myenv/
 tempCodeRunnerFile.py

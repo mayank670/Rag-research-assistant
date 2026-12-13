@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: rag-research-assistant
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    # One worker: ChromaDB's local store must be owned by a single process.
+    # Threads let several requests run at once; long timeout covers large PDF embedding.
+    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 300 --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: GOOGLE_API_KEY
+        sync: false          # set the value in the Render dashboard
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+    # Free plan disk is wiped on every restart/redeploy. For documents that survive,
+    # switch to a paid plan and uncomment this, then set DATA_DIR=/var/data above.
+    # disk:
+    #   name: rag-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

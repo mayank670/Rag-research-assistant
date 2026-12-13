@@ -18,6 +18,7 @@ async function checkStatus() {
     const data = await res.json();
     const dot = document.getElementById("statusDot");
     const txt = document.getElementById("statusText");
+    if (data.model) document.getElementById("modelBadge").textContent = `${data.model} · LangGraph RAG`;
     if (data.api_key_set) {
       dot.className = "status-dot ok";
       txt.textContent = "Gemini Connected";
@@ -38,7 +39,7 @@ function setupDragDrop() {
   zone.addEventListener("drop", e => {
     e.preventDefault();
     zone.classList.remove("drag-over");
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type === "application/pdf");
+    const files = Array.from(e.dataTransfer.files).filter(f => f.name.toLowerCase().endsWith(".pdf"));
     if (files.length) uploadFiles(files);
     else showToast("Only PDF files are accepted.", "error");
   });
@@ -61,7 +62,7 @@ async function uploadFiles(files) {
 
   progress.style.display = "block";
   fill.style.width = "10%";
-  progressText.textContent = `Processing ${files.length} file(s)…`;
+  progressText.textContent = `Uploading & embedding ${files.length} file(s)… large PDFs can take a minute.`;
 
   const formData = new FormData();
   files.forEach(f => formData.append("files", f));
@@ -70,10 +71,11 @@ async function uploadFiles(files) {
     fill.style.width = "40%";
     const res = await fetch("/api/upload", { method: "POST", body: formData });
     fill.style.width = "80%";
-    const data = await res.json();
+    const data = await res.json().catch(() => ({ error: `Server error (${res.status})` }));
 
     if (!res.ok) {
       showToast(data.error || "Upload failed.", "error");
+      progressText.textContent = "Upload failed.";
     } else {
       fill.style.width = "100%";
       progressText.textContent = data.message;
@@ -82,8 +84,7 @@ async function uploadFiles(files) {
         else showToast(`❌ ${r.filename}: ${r.error}`, "error");
       });
       renderDocList(data.documents);
-      updateStats({ docs: data.documents.length });
-      await refreshChunkCount();
+      updateStats({ docs: data.documents.length, chunks: data.total_chunks || 0 });
     }
   } catch (e) {
     showToast("Network error during upload.", "error");
@@ -122,7 +123,7 @@ function renderDocList(docs) {
         <div class="doc-name" title="${esc(doc.filename)}">${esc(doc.filename)}</div>
         <div class="doc-meta">${doc.pages || '?'} pages · ${doc.chunks || '?'} chunks</div>
       </div>
-      <button class="doc-delete" title="Remove document" onclick="deleteDoc('${esc(doc.filename)}')">✕</button>
+      <button class="doc-delete" title="Remove document" data-filename="${esc(doc.filename)}" onclick="deleteDoc(this.dataset.filename)">✕</button>
     </div>`).join("");
 }
 
@@ -134,20 +135,11 @@ async function deleteDoc(filename) {
     if (res.ok) {
       showToast(`Removed ${filename}`, "success");
       renderDocList(data.documents || []);
-      updateStats({ docs: (data.documents || []).length });
-      await refreshChunkCount();
+      updateStats({ docs: (data.documents || []).length, chunks: data.total_chunks || 0 });
     } else {
       showToast(data.error || "Delete failed.", "error");
     }
   } catch { showToast("Network error.", "error"); }
-}
-
-async function refreshChunkCount() {
-  try {
-    const res = await fetch("/api/documents");
-    const data = await res.json();
-    updateStats({ chunks: data.total_chunks || 0 });
-  } catch { /* silent */ }
 }
 
 function updateStats({ docs, chunks, msgs } = {}) {
@@ -179,6 +171,7 @@ async function askQuestion() {
   input.style.height = "auto";
 
   addUserMessage(question);
+  const history = chatHistory.slice(-8);
   chatHistory.push({ role: "user", content: question });
   totalMsgs++;
   updateStats({ msgs: totalMsgs });
@@ -189,9 +182,9 @@ async function askQuestion() {
     const res = await fetch("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, history }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({ error: `Server error (${res.status}). The request may have timed out.` }));
     removeThinking(thinkId);
 
     if (!res.ok || data.error) {
@@ -291,7 +284,7 @@ function buildSourcesHtml(sources) {
   if (!sources || sources.length === 0) return "";
   const chips = sources.map(s => `
     <div class="source-chip">
-      <span>📄</span>
+      <span class="cite">[${s.index}]</span>
       <span>${esc(s.source)}</span>
       <span class="chip-page">p.${s.page}</span>
       <span class="chip-score">${(s.relevance * 100).toFixed(0)}%</span>
@@ -316,7 +309,6 @@ function clearChat() {
   chatHistory = [];
   totalMsgs = 0;
   updateStats({ msgs: 0 });
-  fetch("/api/chat/clear", { method: "POST" });
 }
 
 function downloadChat() {
@@ -338,7 +330,7 @@ async function generateSummary() {
 
   try {
     const res = await fetch("/api/summarize", { method: "POST" });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({ error: `Server error (${res.status}).` }));
     if (!res.ok || data.error) {
       body.innerHTML = `<div class="error-bubble">${esc(data.error || "Summary failed.")}</div>`;
     } else {
@@ -355,42 +347,47 @@ function closeSummary() {
 
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeSummary(); });
 
-/* ── Markdown Renderer ────────────────────────────────────── */
+/* ── Markdown Renderer (escapes first, so model output can't inject HTML) ── */
 function renderMd(text) {
   if (!text) return "";
-  let html = text
-    .replace(/```[\w]*\n?([\s\S]*?)```/g, (_, c) => `<pre><code>${esc(c.trim())}</code></pre>`)
-    .replace(/`([^`]+)`/g, (_, c) => `<code>${esc(c)}</code>`)
+  const codeBlocks = [];
+  let src = String(text).replace(/```[\w-]*\n?([\s\S]*?)```/g, (_, c) => {
+    codeBlocks.push(`<pre><code>${esc(c.trim())}</code></pre>`);
+    return `\u0000CODE${codeBlocks.length - 1}\u0000`;
+  });
+
+  let html = esc(src)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/^#### (.+)$/gm, "<h4>$1</h4>")
     .replace(/^### (.+)$/gm, "<h3>$1</h3>")
     .replace(/^## (.+)$/gm, "<h2>$1</h2>")
     .replace(/^# (.+)$/gm, "<h1>$1</h1>")
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\*(.+?)\*/g, "<em>$1</em>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
     .replace(/^---+$/gm, "<hr>")
-    .replace(/^> (.+)$/gm, "<blockquote>$1</blockquote>")
-    .replace(/^[\-\*] (.+)$/gm, "<li>$1</li>")
-    .replace(/^\d+\. (.+)$/gm, "<li>$1</li>");
+    .replace(/^&gt; (.+)$/gm, "<blockquote>$1</blockquote>")
+    .replace(/\[Source (\d+)\]/g, '<span class="cite">[$1]</span>')
+    .replace(/^\s*[-*] (.+)$/gm, "<uli>$1</uli>")
+    .replace(/^\s*\d+\. (.+)$/gm, "<oli>$1</oli>");
 
-  // Wrap consecutive <li> blocks in <ul>
-  html = html.replace(/(<li>.*<\/li>(\n|$))+/g, m => `<ul>${m}</ul>`);
+  html = html.replace(/(<uli>.*<\/uli>(\n|$))+/g, m => `<ul>${m.replace(/uli>/g, "li>")}</ul>`);
+  html = html.replace(/(<oli>.*<\/oli>(\n|$))+/g, m => `<ol>${m.replace(/oli>/g, "li>")}</ol>`);
 
-  // Paragraphs
   html = html.split(/\n\n+/).map(block => {
-    const trimmed = block.trim();
-    if (!trimmed) return "";
-    if (/^<(h[1-4]|ul|ol|pre|blockquote|hr)/.test(trimmed)) return trimmed;
-    return `<p>${trimmed.replace(/\n/g, "<br>")}</p>`;
+    const t = block.trim();
+    if (!t) return "";
+    if (/^(<(h[1-4]|ul|ol|pre|blockquote|hr)|\u0000CODE)/.test(t)) return t;
+    return `<p>${t.replace(/\n/g, "<br>")}</p>`;
   }).join("\n");
 
-  return html;
+  return html.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeBlocks[+i]);
 }
 
 /* ── Helpers ──────────────────────────────────────────────── */
 function esc(s) {
   return String(s || "")
     .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function scrollBottom() {

@@ -1,112 +1,76 @@
 # RAG Research Assistant
 
-A production-quality AI Research Assistant using **Flask · Gemini · LangGraph · ChromaDB**.
-
-Upload PDF documents and ask questions — the system retrieves the most relevant passages and generates answers with source citations.
+An AI research assistant built with **Flask · Gemini · LangGraph · ChromaDB**.
+Upload PDFs and ask questions. The app retrieves the most relevant passages and answers with numbered source citations. Follow-up questions use the chat history.
 
 ## Architecture
 
 ```
-User Question
-      ↓
-[LangGraph Node 1] Retrieve top-5 chunks from ChromaDB
-      ↓
-[LangGraph Node 2] Validate context (filter low-relevance chunks)
-      ↓
-[LangGraph Node 3] Generate answer with Gemini 1.5 Flash
-      ↓
-[LangGraph Node 4] Return answer + source citations
+Question ─► [rewrite]    turn follow-ups into a standalone search query (uses chat history)
+         ─► [retrieval]  top-6 chunks from ChromaDB (Gemini embeddings, cosine)
+         ─► [validation] drop low-relevance chunks
+         ─► [generation] Gemini answers from the excerpts, citing [Source N]
+             └► [no_context] polite "not found" answer if nothing relevant
 ```
-
-## Tech Stack
 
 | Layer | Technology |
 |---|---|
-| Backend | Python · Flask |
-| AI Model | Google Gemini 1.5 Flash |
-| Embeddings | Gemini `embedding-001` |
-| Vector Store | ChromaDB (persistent) |
-| Workflow | LangGraph stateful pipeline |
-| PDF Parsing | PyMuPDF (fitz) |
+| Backend | Python 3.12 · Flask · Gunicorn |
+| LLM | Gemini (`gemini-2.5-flash` by default, set by `GEMINI_MODEL`) via the `google-genai` SDK |
+| Embeddings | `gemini-embedding-001` (768-dim, batched) |
+| Vector store | ChromaDB (persistent, local) |
+| Workflow | LangGraph |
+| PDF parsing | PyMuPDF |
 
-## Setup
+## Run locally
 
-### 1. Clone / unzip the project
-```bash
-cd rag-assistant
-```
-
-### 2. Create a virtual environment
 ```bash
 python -m venv venv
-source venv/bin/activate       # Windows: venv\Scripts\activate
-```
-
-### 3. Install dependencies
-```bash
+venv\Scripts\activate            # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env             # then put your key in GOOGLE_API_KEY
+python app.py                    # http://localhost:5000
 ```
 
-### 4. Configure your API key
-```bash
-cp .env.example .env
-# Edit .env and add your Google Gemini API key:
-# GOOGLE_API_KEY=your_key_here
-```
+Get a free Gemini API key at https://aistudio.google.com/app/apikey
 
-Get a free Gemini API key at: https://aistudio.google.com/app/apikey
+## Deploy to Render
 
-### 5. Run the app
-```bash
-python app.py
-```
+1. Push this folder to a GitHub repo. `.gitignore` keeps `.env`, `venv/`, `uploads/` and `vectorstore/` out of the repo.
+2. In Render, choose **New → Blueprint** and select the repo. Render reads `render.yaml`.
+   (Or **New → Web Service** with:
+   Build `pip install -r requirements.txt`,
+   Start `gunicorn app:app --workers 1 --threads 4 --timeout 300 --bind 0.0.0.0:$PORT`,
+   env var `PYTHON_VERSION=3.12.10`.)
+3. Set **`GOOGLE_API_KEY`** in the service's *Environment* tab.
+4. Deploy, then open the `.onrender.com` URL.
 
-Open **http://localhost:5000** in your browser.
+**Notes**
+- **Free plan storage is temporary.** Uploaded documents are lost when the service restarts, redeploys or sleeps after 15 minutes idle. To keep them, use a paid instance with a persistent disk: uncomment `disk` in `render.yaml` and set `DATA_DIR=/var/data`.
+- Keep `--workers 1`. ChromaDB's local store must be used by a single process; threads handle concurrency.
+- The first request after the service sleeps takes about 30–60 seconds while it wakes up.
+- This demo has no login, and every visitor shares the same document set.
 
-## Project Structure
+## Environment variables
 
-```
-rag-assistant/
-├── app.py                  # Flask app + API routes
-├── requirements.txt
-├── .env.example
-├── README.md
-├── uploads/                # Temporary PDF storage
-├── vectorstore/            # ChromaDB persistent store
-├── templates/
-│   └── index.html          # Full UI (split-panel layout)
-├── static/
-│   ├── style.css           # Design system
-│   └── script.js           # Frontend logic
-├── utils/
-│   ├── pdf_loader.py       # PDF extraction + chunking
-│   ├── embeddings.py       # Gemini embeddings + ChromaDB ops
-│   ├── retriever.py        # Context formatting + prompt building
-│   └── summarizer.py       # Document summarization
-└── graph/
-    └── workflow.py         # LangGraph RAG pipeline
-```
+| Name | Default | Purpose |
+|---|---|---|
+| `GOOGLE_API_KEY` | (required) | Gemini API key |
+| `FLASK_SECRET_KEY` | random | Flask session secret |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Chat/summarization model |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` | Embedding model |
+| `DATA_DIR` | project folder | Where `vectorstore/` and temporary uploads are stored |
+| `MAX_UPLOAD_MB` | `25` | Max upload size per request |
 
-## API Endpoints
+## API
 
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/` | Web UI |
-| POST | `/api/upload` | Upload PDF files |
-| GET | `/api/documents` | List uploaded documents |
+| GET | `/healthz` | Liveness check (used by Render) |
+| GET | `/api/status` | API key and model status, document/chunk counts |
+| POST | `/api/upload` | Upload PDFs (`files` multipart field) |
+| GET | `/api/documents` | List indexed documents |
 | DELETE | `/api/documents/<name>` | Remove a document |
-| POST | `/api/ask` | Ask a question (RAG pipeline) |
-| POST | `/api/summarize` | Generate document summary |
-| POST | `/api/chat/clear` | Clear chat session |
-| GET | `/api/status` | Health check |
-
-## Features
-
-- ✅ Multi-PDF upload with drag & drop
-- ✅ Semantic search via ChromaDB + Gemini embeddings
-- ✅ LangGraph 4-node pipeline (retrieve → validate → generate → respond)
-- ✅ Source citations with page numbers and relevance scores
-- ✅ Document summary (executive summary, key topics, findings)
-- ✅ Chat history with download
-- ✅ Delete documents from vector store
-- ✅ Real-time status indicator
+| POST | `/api/ask` | `{question, history?}` → answer + sources |
+| POST | `/api/summarize` | Structured summary of all documents |

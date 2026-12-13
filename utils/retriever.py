@@ -1,99 +1,94 @@
 """
 Retriever Utility
-High-level interface for retrieving context chunks from ChromaDB
-and formatting them for use in prompts.
+Formats retrieved chunks and builds prompts for the LLM.
 """
 
-import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
-logger = logging.getLogger(__name__)
+QA_SYSTEM_PROMPT = (
+    "You are an expert research assistant. You answer questions strictly using the document "
+    "excerpts provided. Cite sources inline as [Source N] matching the excerpt labels. If the "
+    "excerpts do not contain the answer, say so plainly instead of guessing. Use clear Markdown "
+    "(short paragraphs, bullet lists, bold for key terms)."
+)
 
 
 def format_context_for_prompt(chunks: List[Dict[str, Any]]) -> str:
-    """
-    Format retrieved chunks into a numbered context block for the LLM prompt.
-    """
-    if not chunks:
-        return ""
-
-    context_parts = []
-    for i, chunk in enumerate(chunks, 1):
-        context_parts.append(
-            f"[Source {i}: {chunk['source']}, Page {chunk['page']}]\n{chunk['text']}"
-        )
-
-    return "\n\n---\n\n".join(context_parts)
+    return "\n\n---\n\n".join(
+        f"[Source {i}: {c['source']}, page {c['page']}]\n{c['text']}" for i, c in enumerate(chunks, 1)
+    )
 
 
 def format_sources_for_display(chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Format chunks into a clean list for displaying to the user as citations.
-    Deduplicates by (source, page).
-    """
-    seen = set()
+    """Citations for the UI; index matches the [Source N] label in the prompt."""
     sources = []
-
-    for i, chunk in enumerate(chunks, 1):
-        key = (chunk["source"], chunk["page"])
-        if key not in seen:
-            seen.add(key)
-            sources.append({
-                "index": len(sources) + 1,
-                "source": chunk["source"],
-                "page": chunk["page"],
-                "relevance": chunk.get("relevance_score", 0),
-                "snippet": chunk["text"][:200] + "..." if len(chunk["text"]) > 200 else chunk["text"],
-            })
-
+    for i, c in enumerate(chunks, 1):
+        text = c["text"]
+        sources.append({
+            "index": i,
+            "source": c["source"],
+            "page": c["page"],
+            "relevance": c.get("relevance_score", 0),
+            "snippet": text[:240] + "…" if len(text) > 240 else text,
+        })
     return sources
 
 
-def build_qa_prompt(question: str, context: str) -> str:
-    """Build the full QA prompt with context."""
-    return f"""You are an expert research assistant. Use the provided document context to answer the question accurately and thoroughly.
+def format_history(history: List[Dict[str, str]], max_turns: int = 6) -> str:
+    lines = []
+    for m in history[-max_turns:]:
+        role = "User" if m.get("role") == "user" else "Assistant"
+        content = str(m.get("content", ""))[:1500]
+        lines.append(f"{role}: {content}")
+    return "\n".join(lines)
 
-DOCUMENT CONTEXT:
+
+def build_search_query_prompt(question: str, history: List[Dict[str, str]]) -> str:
+    """Rewrite a follow-up question into a standalone search query."""
+    return f"""Given the conversation below and a follow-up question, rewrite the follow-up as a single standalone search query that contains all necessary context. Output only the query.
+
+CONVERSATION:
+{format_history(history)}
+
+FOLLOW-UP QUESTION: {question}
+
+STANDALONE QUERY:"""
+
+
+def build_qa_prompt(question: str, context: str, history: List[Dict[str, str]] | None = None) -> str:
+    history_block = f"\nRECENT CONVERSATION:\n{format_history(history)}\n" if history else ""
+    return f"""DOCUMENT EXCERPTS:
 {context}
-
+{history_block}
 QUESTION:
 {question}
 
-INSTRUCTIONS:
-- Answer based on the provided context only
-- Be specific and cite which source/page your answer comes from when relevant
-- If the context doesn't contain enough information to answer, say so clearly
-- Format your answer clearly with proper structure (use bullet points or numbered lists where appropriate)
-- If the question asks for comparisons or analysis, provide structured insights
-
-ANSWER:"""
+Answer using only the excerpts above, citing [Source N] where relevant."""
 
 
 def build_summary_prompt(context: str, doc_names: List[str]) -> str:
-    """Build the document summarization prompt."""
-    docs_list = ", ".join(doc_names)
-    return f"""You are an expert research analyst. Analyze the following document content and provide a comprehensive structured summary.
+    return f"""You are an expert research analyst. Analyze the following excerpts and write a structured summary.
 
-DOCUMENTS: {docs_list}
+DOCUMENTS: {", ".join(doc_names)}
 
 CONTENT:
 {context}
 
-Generate a detailed summary with these exact sections:
+Use these exact sections:
 
 ## Executive Summary
-(2-3 sentence overview of what this document is about and its main purpose)
+(2-3 sentences on what the document(s) are about and their purpose)
 
 ## Key Topics
-(Bullet points of the main subjects, themes, or areas covered)
+(Bullet points of the main subjects or themes)
 
 ## Important Findings
-(The most significant facts, results, conclusions, or arguments presented)
+(The most significant facts, results, conclusions, or arguments)
 
-## Methodology (if applicable)
-(How the research/analysis was conducted, if relevant)
+## Methodology
+(How the research/analysis was done — omit this section if not applicable)
 
 ## Conclusion
-(The main takeaways and implications)
+(Main takeaways and implications)
 
-Be thorough, accurate, and base everything strictly on the provided content."""
+Base everything strictly on the provided content."""

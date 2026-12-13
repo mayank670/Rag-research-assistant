@@ -387,3 +387,7 @@ html, body { height: 100%; background: var(--bg); color: var(--txt); font-family
   .feature-grid { grid-template-columns: 1fr; }
   .pipeline-badge { display: none; }
 }
+
+/* Inline citation markers */
+.cite { color: #A78BFA; font-family: var(--font-m); font-size: 0.85em; font-weight: 500; }
+.summary-content ol { margin: 6px 0 6px 18px; }
